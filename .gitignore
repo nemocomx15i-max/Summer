@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+
+.venv/
+venv/
+
+service_account.json
+summer-489906-e8a7457303fc.json
