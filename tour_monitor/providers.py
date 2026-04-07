@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from decimal import Decimal
 import re
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -326,7 +326,7 @@ class LevelTravelProvider(PriceProvider):
             browser = playwright.chromium.launch(headless=True)
             page = browser.new_page(viewport={"width": 1440, "height": 2600})
             try:
-                page.goto(url, wait_until="networkidle", timeout=120000)
+                page.goto(url, wait_until="domcontentloaded", timeout=120000)
                 page.wait_for_timeout(wait_ms)
                 return page.locator("body").inner_text()
             finally:
@@ -335,7 +335,7 @@ class LevelTravelProvider(PriceProvider):
     def _build_url(self, item: WatchItem) -> str:
         hotel_code = item.hotel_code.strip()
         if hotel_code.startswith("http://") or hotel_code.startswith("https://"):
-            return hotel_code
+            return self._strip_request_id(hotel_code)
 
         query = {
             "from": item.city_from or "Moscow-RU",
@@ -345,13 +345,16 @@ class LevelTravelProvider(PriceProvider):
             "adults": str(item.adults),
         }
         if item.children:
-            query["children"] = str(item.children)
-            query["child_ages"] = item.child_ages.strip()
+            query["kids"] = str(item.children)
+            query["kidsAges"] = item.child_ages.strip()
         return f"https://level.travel/hotels/{hotel_code}?{urlencode(query)}"
 
     def _parse_offers(self, page_text: str) -> list[dict[str, str | int]]:
         lines = [line.strip() for line in page_text.splitlines() if line.strip()]
-        start_index = next((index for index, line in enumerate(lines) if "вариантов размещения" in line.lower()), None)
+        start_index = next(
+            (index for index, line in enumerate(lines) if re.search(r"\d+\s+вариант\w*\s+размещения", line.lower())),
+            None,
+        )
         end_index = next((index for index, line in enumerate(lines) if line.startswith("Об отеле ")), len(lines))
         if start_index is None or start_index >= end_index:
             return []
@@ -460,6 +463,17 @@ class LevelTravelProvider(PriceProvider):
             if any(token in normalized for token in self._operator_tokens):
                 return line.strip()
         return None
+
+    def _strip_request_id(self, url: str) -> str:
+        """Remove session-specific request_id parameter from full URLs."""
+        parsed = urlparse(url)
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        params.pop("request_id", None)
+        clean_query = urlencode(
+            {key: values[0] for key, values in params.items()},
+            safe="",
+        )
+        return urlunparse(parsed._replace(query=clean_query))
 
     def _normalize_meal(self, value: str) -> str:
         normalized = value.strip().lower()
